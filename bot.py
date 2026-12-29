@@ -1,32 +1,54 @@
 import base64
 import datetime
 import io
+import os
 import sqlite3
 import threading
 import time
+from http.server import HTTPServer, BaseHTTPRequestHandler
+
 import requests
 import schedule
 import telebot
 from telebot import types, apihelper
 
 # ================= কনফিগারেশন =================
-TELEGRAM_TOKEN = "9035402421:AAE_kb4u6zDhlNAfVG3A5cUScYhJLI164fg"  # 🔴 নতুন টোকেন বসান
-ADMIN_ID = 9035402421
+# Render-এর Environment Variables থেকে নেবে; না থাকলে ডিফল্ট ব্যবহার করবে
+TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "9035402421:AAE_kb4u6zDhlNAfVG3A5cUScYhJLI164fg")
+ADMIN_ID = int(os.environ.get("ADMIN_ID", "9035402421"))
 AUTO_REPORT_TIME = "09:00"
 # ==============================================
 
 # Connection Reset Error সমাধান
-apihelper.SESSION_TIME_TO_LIVE = 5 * 60  # প্রতি ৫ মিনিটে সংযোগ রিফ্রেশ
+apihelper.SESSION_TIME_TO_LIVE = 5 * 60
 
 bot = telebot.TeleBot(TELEGRAM_TOKEN)
 DB_FILE = "users.db"
 CACHE = {}
 
 
+# ---------- Render Health Check Server ----------
+class HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"Bot is running!")
+
+    def log_message(self, format, *args):
+        pass  # লগ স্প্যাম এড়াতে
+
+
+def run_health_server():
+    port = int(os.environ.get("PORT", 8080))
+    server = HTTPServer(("0.0.0.0", port), HealthHandler)
+    server.serve_forever()
+
+
 # ---------- ডেটাবেজ ----------
 def init_db():
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
+    c.execute("PRAGMA journal_mode=WAL")  # লকিং সমস্যা কমাতে
     c.execute("""
         CREATE TABLE IF NOT EXISTS users (
             chat_id INTEGER PRIMARY KEY,
@@ -705,7 +727,6 @@ def scheduler_loop():
 @bot.message_handler(func=lambda message: True)
 def auto_save_key(message):
     text = message.text.strip() if message.text else ""
-    # ৩২ অক্ষরের Key অথবা ২০-৪০ অক্ষরের স্পেসবিহীন স্ট্রিং
     if 20 <= len(text) <= 40 and " " not in text and "/" not in text:
         save_api_key(message.chat.id, text)
         bot.send_message(
@@ -725,8 +746,12 @@ def auto_save_key(message):
         )
 
 
+# ---------- MAIN ----------
 if __name__ == "__main__":
     init_db()
+    # Render-এর জন্য HTTP সার্ভার চালু
+    threading.Thread(target=run_health_server, daemon=True).start()
+    # অটো রিপোর্ট থ্রেড চালু
     threading.Thread(target=scheduler_loop, daemon=True).start()
     print("✅ Bot চালু হয়েছে...")
     while True:
